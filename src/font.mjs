@@ -250,7 +250,60 @@ Font.prototype.stringToGlyphIndexes = function(s, options) {
 
     bidi.applyFeatures(this, features);
 
-    return bidi.getTextGlyphs(s);
+    return this.expandMultipleSubstitutions(bidi.getTextGlyphs(s));
+};
+
+/**
+ * Expand glyph indexes through GSUB Multiple Substitution lookups
+ * (lookup type 2, format 1). The Bidi/feature pipeline applies single,
+ * ligature and context substitutions but does not split one glyph into
+ * several replacement glyphs; a multiple substitution such as the Arabic
+ * ccmp decomposition of a precomposed alef into the base alef and its
+ * combining mark yields the separate strokes measured by the teleprompter.
+ * Replacement sequences are kept in the font's lookup order and the
+ * expansion is single-pass (replacement glyphs are not expanded again).
+ * @param  {number[]} indexes
+ * @return {number[]}
+ */
+Font.prototype.expandMultipleSubstitutions = function(indexes) {
+    const gsub = this.tables && this.tables.gsub;
+    if (!gsub || !Array.isArray(gsub.lookups)) return indexes;
+    const decomposition = new Map();
+    for (const lookup of gsub.lookups) {
+        if (lookup.lookupType !== 2 || !Array.isArray(lookup.subtables)) continue;
+        for (const subtable of lookup.subtables) {
+            const coverage = subtable.coverage;
+            if (!coverage || !Array.isArray(subtable.sequences)) continue;
+            let coverageGlyphs = [];
+            if (coverage.format === 1) {
+                coverageGlyphs = Array.isArray(coverage.glyphs) ? coverage.glyphs : [];
+            } else if (coverage.format === 2 && Array.isArray(coverage.ranges)) {
+                for (const range of coverage.ranges) {
+                    for (let glyphId = range.start; glyphId <= range.end; glyphId += 1) {
+                        coverageGlyphs.push(glyphId);
+                    }
+                }
+            }
+            for (let i = 0; i < subtable.sequences.length; i += 1) {
+                const sequence = subtable.sequences[i];
+                const glyphId = coverageGlyphs[i];
+                if (glyphId !== undefined && Array.isArray(sequence) && !decomposition.has(glyphId)) {
+                    decomposition.set(glyphId, sequence.slice());
+                }
+            }
+        }
+    }
+    if (decomposition.size === 0) return indexes;
+    const expanded = [];
+    for (const glyphId of indexes) {
+        const replacement = decomposition.get(glyphId);
+        if (replacement && replacement.length) {
+            expanded.push(...replacement);
+        } else {
+            expanded.push(glyphId);
+        }
+    }
+    return expanded;
 };
 
 /**
